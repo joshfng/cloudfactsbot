@@ -1,0 +1,22 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cloudfacts-demo
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: oci://oci.hub.confighub.com:443/space/cloudfacts-demo
+    targetRevision: latest
+    path: .
+  destination:
+    server: https://kubernetes.default.svc
+  syncPolicy:
+    automated:
+      selfHeal: true
+      allowEmpty: true
+    syncOptions:
+      - ServerSideApply=true
+      - ServerSideApply.ForceConflicts=true
+      - RespectIgnoreDifferences=true
+      - CreateNamespace=false

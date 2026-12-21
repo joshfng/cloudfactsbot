@@ -1,0 +1,9 @@
+defaults:
+  space: infra-facts-dev
+  pollInterval: 15s
+sources:
+  - id: dev-app
+    unit: app
+    ssm:
+      region: us-east-1
+      path: /confighub/dev/app/
