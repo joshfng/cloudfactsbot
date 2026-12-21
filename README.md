@@ -85,8 +85,9 @@ outputs:
 - **History.** The fact unit's revisions record what each output was, and when
   it changed.
 - **A consumer list.** Links answer "who uses this ARN?"
-- **A gate on missing values.** A config whose value doesn't exist yet can't be
-  released.
+- **A gate on missing values.** With two ConfigHub Triggers in place, a config
+  can't be released if its value doesn't exist yet (`vet-placeholders`) or has
+  been deleted (`vet-no-link-findings`).
 
 ## Safety rules
 
@@ -106,21 +107,36 @@ outputs:
 
 ## When an output is deleted
 
-When a parameter disappears from SSM, the bot keeps the key and sets its value
-to `confighubplaceholder`, ConfigHub's marker for a missing value. The Link
-carries the placeholder into every config that uses the value.
+When a parameter disappears from SSM, the bot removes the key from the fact
+unit. A Link that reads the key then has nothing to copy, so ConfigHub leaves
+the old value in the consuming config and records a
+[link finding](https://docs.confighub.com/guide/dependencies/#link-findings-what-a-resolve-could-not-do)
+on it, with the reason `ProvidedNotFound`.
 
-ConfigHub's `vet-placeholders` check then blocks those configs from being
-released, while the cluster keeps running the last released value. Putting the
-parameter back clears the block.
+A finding doesn't block a release by default. To make it block, add this Trigger
+to each Space that links to facts:
 
-The bot does this because ConfigHub doesn't handle the deletion on its own:
+```console
+cub trigger create --space <consumer-space> no-link-findings \
+  Mutation Kubernetes/YAML vet-no-link-findings
+```
 
-- **Link updates automatically:** the Link passes over the missing value without
-  an error, and the config keeps the old value and can still be released.
-- **Link updated by hand:** the resolve fails with `ProvidedNotFound`.
+The config then can't be released until the output comes back or the Link is
+fixed, and the cluster keeps running the last released value.
 
-[SPEC.md](SPEC.md) has the details.
+To find every config that has lost a value:
+
+```console
+cub unit list --space "*" --where "LinkFindings.*.Reason = 'ProvidedNotFound'"
+```
+
+This relies on the Link updating automatically. With `--no-auto-update`, a
+deletion only marks the Link stale: no finding is recorded, and the config can
+still be released with the old value.
+
+If the deleted parameter was the last one under the prefix, the bot treats the
+empty result as a mistake. It logs an error and leaves the unit alone, so
+nothing blocks.
 
 ## Quick start
 
@@ -191,9 +207,13 @@ cub link create --space <consumer-space> app-role-arn <consumer-unit> infra-fact
 - **Before the link exists**, put `confighubplaceholder` at the target path, so
   the config can't be released until it's linked.
 
-Use automatic updates where facts should flow straight through, such as dev.
-Use `--no-auto-update` where a change should wait for review: the link is then
-marked stale until someone runs `cub unit resolve`. Use this for prod.
+Keep automatic updates on, in prod too. They only write a new revision; nothing
+reaches the cluster until someone publishes a release, so that's the place to
+review. Add the `vet-no-link-findings` Trigger from
+[When an output is deleted](#when-an-output-is-deleted) as well.
+
+`--no-auto-update` holds a change back until someone runs `cub unit resolve`,
+but it also means a deleted output won't block a release.
 
 ## Limitations
 
@@ -202,8 +222,6 @@ marked stale until someone runs `cub unit resolve`. Use this for prod.
   deliberately left out, because state files hold secrets.
 - **Polling only.** No EventBridge or webhook triggers yet.
 - **Runs locally.** No container image or installer package yet.
-- **Tombstones are never pruned.** A deleted output stays in the fact unit as a
-  placeholder.
 - **One environment.** The MVP doesn't yet show how a base, dev and prod set of
   variants should each link to their own environment's fact unit. That's
   ConfigHub's open question #5313, and the next thing to prototype.
@@ -211,17 +229,17 @@ marked stale until someone runs `cub unit resolve`. Use this for prod.
 
 ## Files
 
-| Path            | Purpose                                                           |
-| --------------- | ----------------------------------------------------------------- |
-| `main.go`       | Flags, startup, poll loop                                         |
-| `config.go`     | Environment and configuration document                            |
-| `ssm.go`        | SSM Parameter Store source                                        |
-| `facts.go`      | Key selection, rendering, diff wording, secret checks, tombstones |
-| `reconcile.go`  | Turns one source into one fact unit                               |
-| `confighub.go`  | ConfigHub API client, adapted from registrybot (MIT)              |
-| `facts_test.go` | Unit tests                                                        |
-| `demo/`         | End-to-end walkthrough on the kind cluster, plus teardown         |
-| `SPEC.md`       | Design, open questions, MVP results                               |
+| Path            | Purpose                                                   |
+| --------------- | --------------------------------------------------------- |
+| `main.go`       | Flags, startup, poll loop                                 |
+| `config.go`     | Environment and configuration document                    |
+| `ssm.go`        | SSM Parameter Store source                                |
+| `facts.go`      | Key selection, rendering, diff wording, secret checks     |
+| `reconcile.go`  | Turns one source into one fact unit                       |
+| `confighub.go`  | ConfigHub API client, adapted from registrybot (MIT)      |
+| `facts_test.go` | Unit tests                                                |
+| `demo/`         | End-to-end walkthrough on the kind cluster, plus teardown |
+| `SPEC.md`       | Design, open questions, MVP results                       |
 
 ## Tests
 
@@ -236,7 +254,6 @@ The unit tests cover:
 - Deterministic rendering.
 - Revision descriptions that never contain values.
 - The credential-shape checks.
-- Tombstones.
 
 The ConfigHub and cluster behavior was tested live, as recorded in
 [SPEC.md](SPEC.md#mvp-results).

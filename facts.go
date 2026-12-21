@@ -15,8 +15,6 @@ const (
 	factToolchain = "AppConfig/YAML"
 	factSchema    = "cloudfactsbot.example/v1alpha1"
 	labelSource   = "cloudfactsbot.example/source"
-	// placeholder is ConfigHub's sentinel for a value known to be missing.
-	placeholder = "confighubplaceholder"
 )
 
 // Value is one observed output. Sensitive values are dropped before a
@@ -138,10 +136,6 @@ func diffKeys(old, cur map[string]string) string {
 			parts = append(parts, k+" added")
 		case !inCur:
 			parts = append(parts, k+" removed")
-		case c == placeholder && o != placeholder:
-			parts = append(parts, k+" removed")
-		case o == placeholder && c != placeholder:
-			parts = append(parts, k+" restored")
 		case o != c:
 			parts = append(parts, k+" changed")
 		}
@@ -199,25 +193,4 @@ func screen(outputs map[string]string) []string {
 	}
 	sort.Strings(hits)
 	return hits
-}
-
-// tombstone keeps every key the unit already holds that the source no longer
-// reports, with the placeholder as its value.
-func tombstone(previous, outputs map[string]string) {
-	for k := range previous {
-		if _, ok := outputs[k]; !ok {
-			outputs[k] = placeholder
-		}
-	}
-}
-
-// countLive counts outputs that hold a real value.
-func countLive(outputs map[string]string) int {
-	n := 0
-	for _, v := range outputs {
-		if v != placeholder {
-			n++
-		}
-	}
-	return n
 }

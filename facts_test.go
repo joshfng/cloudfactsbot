@@ -93,21 +93,3 @@ func TestLooksSecret(t *testing.T) {
 		}
 	}
 }
-
-func TestTombstoneKeepsRemovedKeysAsPlaceholder(t *testing.T) {
-	prev := map[string]string{"arn": "arn:aws:iam::1:role/a", "url": "https://x", "old": placeholder}
-	cur := map[string]string{"url": "https://x"}
-	tombstone(prev, cur)
-	if cur["arn"] != placeholder || cur["old"] != placeholder || cur["url"] != "https://x" {
-		t.Fatalf("tombstone = %v", cur)
-	}
-	if d := diffKeys(prev, cur); d != "arn removed" {
-		t.Fatalf("diff = %q", d)
-	}
-	if d := diffKeys(cur, map[string]string{"arn": "arn:aws:iam::1:role/b", "url": "https://x", "old": placeholder}); d != "arn restored" {
-		t.Fatalf("diff = %q", d)
-	}
-	if countLive(cur) != 1 {
-		t.Fatalf("countLive = %d", countLive(cur))
-	}
-}

@@ -83,21 +83,17 @@ func (r *reconciler) reconcile(ctx context.Context, s sourceConfig) (string, err
 	// An empty observation over a populated unit is far more likely a wrong
 	// prefix or a permissions change than every output being deleted.
 	if len(outputs) == 0 {
-		if live := countLive(previous); live > 0 {
-			return "", fmt.Errorf("source returned no outputs but the unit holds %d; not emptying it", live)
+		if len(previous) > 0 {
+			return "", fmt.Errorf("source returned no outputs but the unit holds %d; not emptying it", len(previous))
 		}
 		if unit == nil {
 			return "", fmt.Errorf("source returned no outputs; not creating an empty fact unit")
 		}
 	}
 
-	// A key that disappears upstream is kept, with the placeholder as its
-	// value. ConfigHub does not propagate a missing upstream path: a link
-	// over it either fails (manual resolve) or passes over it and leaves the
-	// consumer's old value in place (auto-update). The placeholder does
-	// propagate, and vet-placeholders then blocks the consumer's release.
-	tombstone(previous, outputs)
-
+	// A key that disappears upstream is dropped. A link that reads it then
+	// records a ProvidedNotFound finding on the consumer, and a
+	// vet-no-link-findings Trigger turns that into a blocked release.
 	rendered, err := render(s.ID, s.ConfigName, outputs)
 	if err != nil {
 		return "", err

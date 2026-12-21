@@ -177,18 +177,18 @@ A Trigger running `vet-placeholders` blocks the release, which delivers goal 3
 with no new code. `cub cluster up` already creates one (`no-placeholders`) on
 the cluster's Target.
 
-When an output disappears upstream, the bot keeps the key and writes
-`confighubplaceholder` as its value rather than deleting it. ConfigHub does not
-propagate a missing upstream path (see MVP results, step 6), but it does
-propagate the placeholder, so the consumer's release blocks until the output
-comes back. Tombstones are never pruned in v1.
+When an output disappears upstream, the bot drops the key. An automatic resolve
+of a Link that reads it leaves the consumer's old value in place and records a
+`ProvidedNotFound` [link finding](https://docs.confighub.com/guide/dependencies/#link-findings-what-a-resolve-could-not-do)
+on the consumer. A Trigger running `vet-no-link-findings` in the consumer's Space
+turns that into a validation error, which blocks the release.
 
-AutoUpdate policy, as a recommended convention rather than enforced:
-
-- **dev:** AutoUpdate on. Facts flow straight through.
-- **prod:** AutoUpdate off. A fact change waits for someone to resolve the Link.
-  That resolve is the review point for high-impact changes such as an RDS
-  endpoint moving.
+AutoUpdate policy, as a recommended convention rather than enforced: on
+everywhere, including prod. It only writes a revision, and publishing the release
+is the review point for high-impact changes such as an RDS endpoint moving. With
+AutoUpdate off, a deletion only marks the Link `Stale`. No finding is recorded,
+so `vet-no-link-findings` has nothing to block on, and ConfigHub has no built-in
+function that fails on a stale Link.
 
 ### Runtime and auth
 
@@ -218,13 +218,14 @@ These are release blockers, not nice-to-haves.
 
 ## Failure modes
 
-| Failure                 | Behavior                                                                                                                                                                           |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Source unreachable      | Keep the last good revision, report the source unhealthy (metric and log), and don't empty the unit                                                                                |
-| Output removed upstream | Key kept with `confighubplaceholder` as its value. The link carries it to consumers and `vet-placeholders` blocks their release; the cluster keeps running the last released value |
-| Event missed            | Polling catches it within `pollInterval`                                                                                                                                           |
-| Bot writes a bad value  | Same as any bad config: prod AutoUpdate is off, so it stops at the Link resolve, and the Unit's revision history gives the revert                                                  |
-| Two bots claim one unit | Refuse to write to a unit whose source label doesn't match the bot's configured source                                                                                             |
+| Failure                 | Behavior                                                                                                                                                                                                       |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Source unreachable      | Keep the last good revision, report the source unhealthy (metric and log), and don't empty the unit                                                                                                            |
+| Output removed upstream | Key removed from the fact unit. The Link records a `ProvidedNotFound` finding and `vet-no-link-findings` blocks the consumer's release; the cluster keeps running the last released value. Needs AutoUpdate on |
+| Last output removed     | Treated as a bad read: error logged, unit left as is, so consumers aren't blocked                                                                                                                              |
+| Event missed            | Polling catches it within `pollInterval`                                                                                                                                                                       |
+| Bot writes a bad value  | Same as any bad config: it waits in an unreleased revision for review, and the Unit's revision history gives the revert                                                                                        |
+| Two bots claim one unit | Refuse to write to a unit whose source label doesn't match the bot's configured source                                                                                                                         |
 
 ## Open product questions for ConfigHub
 
@@ -242,12 +243,9 @@ These are release blockers, not nice-to-haves.
 4. **Events.** Channels deliver only `release.published` and
    `changeorder.promoted`, on a best-effort basis. A `unit.revised` event would
    let downstream tooling react to fact changes without polling.
-5. **Links over a missing upstream path.** A TransformPaths link whose
-   upstream path disappears fails to resolve by hand (`ProvidedNotFound`) and,
-   with AutoUpdate on, records itself as merged through the upstream revision
-   while leaving the consumer's old value in place: no error, `Stale` unset,
-   and the consumer stays releasable. The bot works around it with tombstones.
-   Is passing over it silently intended?
+5. **Deletions behind a manual Link.** With AutoUpdate off, a removed upstream
+   value leaves the Link `Stale` and records no finding, so nothing blocks the
+   release. Should a validating function be able to fail on a stale Link?
 6. **Blast radius query.** Is there an API path from a fact unit to its
    downstream Links, all the way through to the consuming Units and their
    Targets? That's the "who uses this ARN" report.
@@ -276,7 +274,8 @@ Steps:
 Acceptance:
 
 - [x] Steps 1–5 and 7 behave as described.
-- [x] Step 6's behavior is recorded (it led to the tombstone rule).
+- [x] Step 6's behavior is recorded: a link finding, which a Trigger can block
+      on.
 - [x] Idle polling produces zero revisions. Checked over 5 cycles at a 15 second
       interval, not an hour; rendering is deterministic and unit-tested.
 - [x] A Link from an `AppConfig/YAML` unit into a `Kubernetes/YAML` Unit at a
@@ -288,19 +287,24 @@ Run on 2026-12-21 against hub.confighub.com and the kind cluster `dev`, with
 the code in this directory and the walkthrough in
 [demo/README.md](demo/README.md).
 
-| Step                 | Result                                                                                                                                                                                    |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1–2                  | Fact unit `infra-facts-dev/app` created with both String parameters. The SecureString was skipped by name                                                                                 |
-| 3                    | `app-sa` failed `dev/no-placeholders/vet-placeholders`; `cub release publish` returned HTTP 422                                                                                           |
-| 4                    | TransformPaths link `app-role-arn` filled the annotation; release published; Argo synced the ServiceAccount into the cluster with the ARN                                                 |
-| 5, AutoUpdate on     | New fact revision, then a new `app-sa` revision with a one-line diff, waiting for release                                                                                                 |
-| 5, AutoUpdate off    | Link went `Stale: true`; `cub unit resolve --dry-run` showed the pending change; resolve applied it                                                                                       |
-| 6, before tombstones | Manual resolve failed with `ProvidedNotFound`. With AutoUpdate on, the link silently advanced past the deletion and the consumer kept the old ARN and stayed releasable. Reproduced twice |
-| 6, with tombstones   | Placeholder propagated, `vet-placeholders` blocked the release, the cluster kept the last released ARN. Restoring the parameter cleared it                                                |
-| 7                    | No revision (9 checked) and no revision description contains the SecureString's name or value                                                                                             |
-| Backstop             | A String parameter holding an AWS access key ID was refused; no revision written                                                                                                          |
-| Source unreachable   | Error logged, no revision written                                                                                                                                                         |
-| Empty observation    | Refused to empty a populated unit                                                                                                                                                         |
+| Step                           | Result                                                                                                                                                                    |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1–2                            | Fact unit `infra-facts-dev/app` created with both String parameters. The SecureString was skipped by name                                                                 |
+| 3                              | `app-sa` failed `dev/no-placeholders/vet-placeholders`; `cub release publish` returned HTTP 422                                                                           |
+| 4                              | TransformPaths link `app-role-arn` filled the annotation; release published; Argo synced the ServiceAccount into the cluster with the ARN                                 |
+| 5, AutoUpdate on               | New fact revision, then a new `app-sa` revision with a one-line diff, waiting for release                                                                                 |
+| 5, AutoUpdate off              | Link went `Stale: true`; `cub unit resolve --dry-run` showed the pending change; resolve applied it                                                                       |
+| 6, no findings Trigger         | Consumer kept the old ARN and got a `ProvidedNotFound` link finding. No validation error, so it could still be released                                                   |
+| 6, with `vet-no-link-findings` | `cub release publish` returned HTTP 422 and the cluster kept the last released ARN. Restoring the parameter cleared the finding, and the next release reached the cluster |
+| 6, AutoUpdate off              | Link went `Stale: true` with no finding, and the consumer could still be released with the Trigger in place. Manual resolve failed with `ProvidedNotFound`                |
+| 7                              | No revision (9 checked) and no revision description contains the SecureString's name or value                                                                             |
+| Backstop                       | A String parameter holding an AWS access key ID was refused; no revision written                                                                                          |
+| Source unreachable             | Error logged, no revision written                                                                                                                                         |
+| Empty observation              | Refused to empty a populated unit                                                                                                                                         |
+
+An earlier version of the bot kept deleted keys with `confighubplaceholder` as
+their value, because the link finding had been missed. ConfigHub covers this
+case, so that was removed.
 
 Not covered: environments and promotion (open question 1). The MVP has one
 environment, so it produced no cases for #5313; that needs a base/dev/prod

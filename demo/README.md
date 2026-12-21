@@ -95,27 +95,36 @@ The fact unit gets a revision named `app_role_arn changed`, and the link writes
 a new `app-sa` revision with a one-line diff. Nothing reaches the cluster until
 `cub release publish cloudfacts-demo`.
 
-To make a change wait for review instead:
+## 6. Remove the output
+
+First add a Trigger that blocks a release when a link has lost its value. It's
+in the demo Space, so it doesn't affect anything else on the cluster:
 
 ```console
-cub link update --space cloudfacts-demo app-role-arn app-sa infra-facts-dev/app --no-auto-update
+cub trigger create --space cloudfacts-demo no-link-findings \
+  Mutation Kubernetes/YAML vet-no-link-findings
 ```
 
-The next change leaves the link `Stale`, and
-`cub unit resolve --space cloudfacts-demo app-sa` takes it.
-
-## 6. Remove the output
+Then delete the parameter:
 
 ```console
 ssmh delete /confighub/dev/app/app_role_arn
 ./cloudfactsbot -once
-cub unit list --space cloudfacts-demo
+cub unit get --space cloudfacts-demo app-sa -o jq='.Unit.LinkFindings'
+cub release publish cloudfacts-demo
 ```
 
-The fact unit keeps `app_role_arn` with the value `confighubplaceholder`. The
-link carries that to `app-sa`, which fails `vet-placeholders` again, so it
-can't be released. The cluster keeps the last released ARN. Putting the
-parameter back clears it.
+The fact unit no longer has `app_role_arn`. `app-sa` keeps the old ARN and gets
+a `ProvidedNotFound` link finding, so the publish returns HTTP 422. The cluster
+keeps the last released ARN.
+
+Put it back and release:
+
+```console
+ssmh put /confighub/dev/app/app_role_arn arn:aws:iam::111111111111:role/app-v3
+./cloudfactsbot -once
+cub release publish cloudfacts-demo
+```
 
 ## 7. Secrets stay out
 
